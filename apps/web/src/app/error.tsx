@@ -2,6 +2,8 @@
 
 import * as Sentry from "@sentry/nextjs";
 import { useEffect } from "react";
+import { InnerPage } from "@/components/site/InnerPage";
+import { c, eyebrow, serif } from "@/components/site/theme";
 
 export default function ErrorPage({
   error,
@@ -15,17 +17,29 @@ export default function ErrorPage({
   }, [error]);
 
   return (
-    <div className="mx-auto max-w-prose px-6 mt-20 mb-32 text-center">
-      <h1 className="font-serif text-3xl mb-4">Something went wrong</h1>
-      <p className="text-body text-ink/60 mb-8">
-        An unexpected error occurred. We&apos;ve been notified.
-      </p>
-      <button
-        onClick={reset}
-        className="inline-block px-6 py-3 bg-ink text-cream text-sm font-medium rounded hover:bg-ink/90 transition-colors"
-      >
-        Try again
-      </button>
-    </div>
+    <InnerPage active={null}>
+      <section style={{ maxWidth: 1240, margin: "0 auto", padding: "120px 24px 160px", textAlign: "center" }}>
+        <p style={eyebrow}>ERROR</p>
+        <h1 style={{ margin: 0, fontFamily: serif, fontWeight: 400, fontSize: "clamp(40px, 6vw, 80px)", lineHeight: 1 }}>
+          Something went wrong.
+        </h1>
+        <p style={{ margin: "24px 0 40px", fontSize: 20, color: c.soft }}>An unexpected error occurred. We&apos;ve been notified.</p>
+        <button
+          type="button"
+          onClick={reset}
+          style={{
+            minHeight: 52,
+            padding: "0 28px",
+            background: c.gold,
+            color: c.bg,
+            border: 0,
+            fontWeight: 600,
+            borderRadius: 999,
+          }}
+        >
+          Try again
+        </button>
+      </section>
+    </InnerPage>
   );
 }
