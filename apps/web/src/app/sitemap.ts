@@ -7,8 +7,11 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   const staticPages = [
     { url: baseUrl, lastModified: new Date() },
-    { url: `${baseUrl}/about`, lastModified: new Date() },
+    { url: `${baseUrl}/research`, lastModified: new Date() },
+    { url: `${baseUrl}/vertex`, lastModified: new Date() },
+    { url: `${baseUrl}/play`, lastModified: new Date() },
     { url: `${baseUrl}/contact`, lastModified: new Date() },
+    { url: `${baseUrl}/about`, lastModified: new Date() },
     { url: `${baseUrl}/blog`, lastModified: new Date() },
   ];
 
