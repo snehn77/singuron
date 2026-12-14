@@ -135,11 +135,11 @@ export function helix(gl: WebGL2RenderingContext) {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(ix), gl.STATIC_DRAW);
     return { vao, vb, ib, n: ix.length };
   };
-  const ribbon = tubes(-1, 720, 18), rung = tubes(0, 18, 14);
+  const near = [tubes(-1, 560, 16), tubes(0, 14, 12)], far = [tubes(-1, 300, 7), tubes(0, 7, 6)];
 
   return {
     draw: (w: number, h: number, t: number, dpr: number, v: HelixView) => {
-      if (v.show <= 0) return;
+      if (v.show <= 0 || !body.ready() || !dust.ready()) return;
       const m = Math.min(w, h), { p, u } = body, scale = [(v.size * 2 * m) / w, (v.size * 2 * m) / h] as const;
       gl.viewport(0, 0, w, h);
       gl.useProgram(p);
@@ -157,10 +157,11 @@ export function helix(gl: WebGL2RenderingContext) {
         gl.uniform1f(u("uSeed"), i);
         gl.uniform1f(u("uTurn"), v.turn + turn);
         gl.uniform1f(u("uShow"), Math.min(1, Math.max(0, v.show * 1.5 - (i ? 0.12 + i * 0.07 : 0))));
-        for (const part of [ribbon, rung]) {
-          gl.uniform1f(u("uKind"), part === rung ? 1 : 0);
+        for (const part of i ? far : near) {
+          const rung = part === near[1] || part === far[1];
+          gl.uniform1f(u("uKind"), rung ? 1 : 0);
           gl.bindVertexArray(part.vao);
-          if (part === rung) gl.drawElementsInstanced(gl.TRIANGLES, part.n, gl.UNSIGNED_INT, 0, RUNGS * 2 + 1);
+          if (rung) gl.drawElementsInstanced(gl.TRIANGLES, part.n, gl.UNSIGNED_INT, 0, RUNGS * 2 + 1);
           else gl.drawElements(gl.TRIANGLES, part.n, gl.UNSIGNED_INT, 0);
         }
       });
@@ -177,14 +178,12 @@ export function helix(gl: WebGL2RenderingContext) {
       gl.drawArrays(gl.POINTS, 0, 260);
     },
     dispose: () => {
-      for (const part of [ribbon, rung]) {
+      for (const part of [...near, ...far]) {
         gl.deleteVertexArray(part.vao);
         gl.deleteBuffer(part.vb);
         gl.deleteBuffer(part.ib);
       }
       gl.deleteVertexArray(none);
-      gl.deleteProgram(body.p);
-      gl.deleteProgram(dust.p);
     },
   };
 }

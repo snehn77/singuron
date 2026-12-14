@@ -7,8 +7,8 @@ export const PAINT = 0, GLASS = 1, HEAD = 2, TAIL = 3, THRUST = 4, DARK = 5, SIG
 export const COUPE = 0, TRUCK = 1, TAXI = 2;
 
 /** `fine` is how many points go round each section, `steps` how many rows lie between two of them.
-    Seven numbers a vertex: place, material, normal. */
-export function vehicle(kind: number, fine: number, steps: number) {
+    `plain` leaves out what cannot be seen from afar. Seven numbers a vertex: place, material, normal. */
+export function vehicle(kind: number, fine: number, steps: number, plain = false) {
   const out: number[] = [];
   const loft = (mat: number, key: Section[], x = 0, caps: [front: number, back: number] = [mat, mat], around = fine, along = steps) => {
     around = Math.round(around);
@@ -45,10 +45,12 @@ export function vehicle(kind: number, fine: number, steps: number) {
     }
   };
   const block = (mat: number, x: number, y: number, z: number, w: number, h: number, d: number) =>
-    loft(mat, [[z - d / 2, w / 2, y - h / 2, y + h / 2, 6], [z + d / 2, w / 2, y - h / 2, y + h / 2, 6]], x, [mat, mat], 8, 1);
+    loft(mat, [[z - d / 2, w / 2, y - h / 2, y + h / 2, 6], [z + d / 2, w / 2, y - h / 2, y + h / 2, 6]], x, [mat, mat], plain ? 4 : 8, 1);
   /** A thruster: a mouth that takes air in, a swelling, and fire at the back. */
   const pod = (x: number, y: number, z: number, r: number, l: number) => {
     const at = (q: number, k: number): Section => [z + q * l, r * k, y - r * k, y + r * k, 2.3];
+    // From far enough away only its size and its fire are left.
+    if (plain) return loft(PAINT, [at(-0.5, 0.9), at(0.46, 0.8)], x, [DARK, THRUST], 5, 1);
     loft(PAINT, [at(-0.5, 0.72), at(-0.4, 0.94), at(-0.1, 1), at(0.25, 0.92), at(0.46, 0.7)], x, [DARK, DARK], Math.max(8, fine * 0.6));
     loft(THRUST, [at(0.44, 0.54), at(0.53, 0.48)], x, [THRUST, THRUST], Math.max(6, fine / 2), 1);
     block(THRUST, x, y - r * 0.98, z + l * 0.02, r * 0.7, r * 0.12, l * 0.5);
@@ -78,8 +80,8 @@ export function vehicle(kind: number, fine: number, steps: number) {
   for (const s of [-1, 1]) {
     pod(s * 1.24, -0.12, 1.62, 0.36, 2.1);
     pod(s * 1.18, -0.16, -1.35, 0.27, 1.35);
-    block(DARK, s * 1.02, -0.12, 1.5, 0.3, 0.16, 1.0);
-    block(DARK, s * 1.0, -0.16, -1.3, 0.3, 0.1, 0.6);
+    if (!plain) block(DARK, s * 1.02, -0.12, 1.5, 0.3, 0.16, 1.0);
+    if (!plain) block(DARK, s * 1.0, -0.16, -1.3, 0.3, 0.1, 0.6);
     block(HEAD, s * 0.52, 0.03, -2.6, 0.5, 0.05, 0.2);
     // A blade above each rear thruster.
     if (!taxi) loft(PAINT, [[1.5, 0.025, 0.1, 0.3, 4], [2.2, 0.035, 0.1, 0.72, 4], [2.75, 0.03, 0.3, 0.86, 4], [2.9, 0.02, 0.6, 0.84, 4]], s * 1.2, [PAINT, TAIL], 8, 1);

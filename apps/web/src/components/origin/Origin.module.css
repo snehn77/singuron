@@ -23,8 +23,9 @@
 .page p, .page li, .page dd { text-wrap: pretty; }
 .page a:focus-visible { outline: 2px solid currentColor; outline-offset: 5px; }
 .page ::selection { background: #ffb33d; color: #16100c; }
-.canvas { animation: arrive 0.9s ease-out; position: fixed; inset: 0; width: 100%; height: 100vh; height: 100lvh; pointer-events: none; }
-@keyframes arrive { from { opacity: 0; } }
+.canvas { opacity: 0; position: fixed; inset: 0; width: 100%; height: 100vh; height: 100lvh; pointer-events: none; }
+.canvas[data-lit] { opacity: 1; transition: opacity 0.7s ease-out; }
+.canvas canvas { display: block; width: 100%; height: 100%; }
 .page main { position: relative; }
 
 .hero { height: 170svh; }
@@ -139,4 +140,4 @@
   .research > div, .open > div { width: auto; }
   .open { padding-top: 62svh; }
 }
-@media (prefers-reduced-motion: reduce) { .canvas { animation: none; } .end a, .button { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .canvas[data-lit] { transition: none; } .end a, .button { transition: none; } }

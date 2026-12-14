@@ -1,4 +1,5 @@
 import { program } from "./gl";
+import { work } from "./workshop";
 
 /* Everything around the points in Origin: the sky behind each chapter, the Big
    Bang itself, and every stroke of light (debris, thoughts, incoming memories, rain). */
@@ -16,36 +17,21 @@ float fbm(vec3 p) { float a = .5, s = 0.; for (int i = 0; i < 5; i++) { s += a *
 
 const SKY_VERT = `void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2. - 1., 0., 1.); }`;
 
-const SKY = `${NOISE}
+/** Cloud and fire have no fine edges, so they are worked out small and enlarged. Alpha says how far they hide the stars. */
+const SOFT = `${NOISE}
 uniform vec2 uRes, uAt; uniform vec3 uGround, uGlow; uniform float uT, uNeb, uStars, uBang, uShell, uA; out vec4 o;
-
-float stars(vec2 q, float k) {
-  vec2 g = q * k, i = floor(g), f = fract(g) - .5; float h = h31(vec3(i, k));
-  vec2 j = vec2(fract(h * 91.7), fract(h * 37.3)) * .7 - .35;
-  return step(.93, h) * smoothstep(.09, .0, length(f - j)) * (.6 + .4 * sin(uT * (1. + h * 3.) + h * 90.)) * fract(h * 713.);
-}
-
+uniform float uStep;
 void main() {
   float m = min(uRes.x, uRes.y);
-  vec2 q = (gl_FragCoord.xy - .5 * uRes) / m, c = uAt * .5 * uRes / m, d = q - c;
+  vec2 q = (gl_FragCoord.xy * uStep - .5 * uRes) / m, c = uAt * .5 * uRes / m, d = q - c;
   float r = length(d) + 1e-4;
-  vec3 col = uGround;
+  vec3 col = uGround; float dim = 1.;
   if (uNeb > 0.) {
     vec3 p = vec3(q * 1.7, uT * .025);
     float w = fbm(p), f = fbm(p * 1.3 + w * 2.4 + 3.);
     col *= 1. - uNeb * .5 * smoothstep(.2, 1.1, length(q));
     col += uNeb * uGlow * (pow(f, 3.2) * 1.9 + .20 * exp(-r * 2.6));
   }
-  if (uStars > 0.) col += uStars * (stars(q + uT * .0012, 26.) * 1.3 + stars(q + uT * .0007, 60.) * .7) * vec3(1., .95, .88);
-
-  if (uShell > 0.) {
-    // The layer itself: thin, faint, and lit up where something is being turned away.
-    vec2 n = d / r; float R = uShell * (1. + .006 * sin(atan(n.y, n.x) * 9. + uT));
-    float hit = pow(noise(vec3(n * 3.2, uT * .9)), 4.) * 5.;
-    col += exp(-abs(r - R) * 150.) * vec3(1., .72, .32) * (.55 + hit) + exp(-abs(r - R) * 16.) * vec3(.9, .5, .16) * (.10 + .12 * hit);
-    col += step(r, R) * vec3(.10, .055, .018) * smoothstep(0., R, r);
-  }
-
   if (uBang > 0. && uBang < 1.) {
     float b = uBang, R = 2.9 * pow(b, .62), heat = pow(1. - b, 1.5);
     vec2 n = d / r;
@@ -60,12 +46,39 @@ void main() {
     vec3 fire = vec3(1.35, .22, .03) * t + vec3(1.2, .62, .16) * t * t + vec3(.32, .42, .50) * t * t * t;
     // As it cools the last of the glow turns violet.
     fire += body * pow(f, 2.4) * vec3(.62, .12, .78) * 2.2 * smoothstep(.12, .55, b) * (1. - smoothstep(.6, 1., b));
-    float front = exp(-pow((r - R * 1.12) / (.012 + .05 * b), 2.));
-    fire += front * vec3(2.4, 1.6, 1.1) * heat * .8;
     float rays = pow(noise(vec3(n * 7., 1.)), 5.) * 9. * exp(-r * 1.6) * smoothstep(.2, .02, b);
     float flash = exp(-pow((b - .012) / .016, 2.));
-    col = mix(col, col * .25, body * heat) + fire + rays * vec3(.9, .6, .35) + flash * vec3(2.4, 2.0, 1.5) * exp(-r * 1.6);
+    dim = mix(1., .25, body * heat); col = col * dim + fire + rays * vec3(.9, .6, .35) + flash * vec3(2.4, 2.0, 1.5) * exp(-r * 1.6);
   }
+  o = vec4(col, dim);
+}`;
+
+const SKY = `${NOISE}
+uniform vec2 uRes, uAt; uniform vec3 uGround, uGlow; uniform float uT, uNeb, uStars, uBang, uShell, uA; out vec4 o;
+uniform sampler2D uSoft; uniform vec2 uPart, uEdge;
+
+float stars(vec2 q, float k) {
+  vec2 g = q * k, i = floor(g), f = fract(g) - .5; float h = h31(vec3(i, k));
+  vec2 j = vec2(fract(h * 91.7), fract(h * 37.3)) * .7 - .35;
+  return step(.93, h) * smoothstep(.09, .0, length(f - j)) * (.6 + .4 * sin(uT * (1. + h * 3.) + h * 90.)) * fract(h * 713.);
+}
+
+void main() {
+  float m = min(uRes.x, uRes.y);
+  vec2 q = (gl_FragCoord.xy - .5 * uRes) / m, c = uAt * .5 * uRes / m, d = q - c;
+  float r = length(d) + 1e-4;
+  vec4 soft = texture(uSoft, min(gl_FragCoord.xy / uRes * uPart, uEdge)); vec3 col = soft.rgb;
+  if (uStars > 0.) col += soft.a * uStars * (stars(q + uT * .0012, 26.) * 1.3 + stars(q + uT * .0007, 60.) * .7) * vec3(1., .95, .88);
+
+  if (uShell > 0.) {
+    // The layer itself: thin, faint, and lit up where something is being turned away.
+    vec2 n = d / r; float R = uShell * (1. + .006 * sin(atan(n.y, n.x) * 9. + uT));
+    float hit = pow(noise(vec3(n * 3.2, uT * .9)), 4.) * 5.;
+    col += exp(-abs(r - R) * 150.) * vec3(1., .72, .32) * (.55 + hit) + exp(-abs(r - R) * 16.) * vec3(.9, .5, .16) * (.10 + .12 * hit);
+    col += step(r, R) * vec3(.10, .055, .018) * smoothstep(0., R, r);
+  }
+
+  if (uBang > 0. && uBang < 1.) col += exp(-pow((r - 2.9 * pow(uBang, .62) * 1.12) / (.012 + .05 * uBang), 2.)) * vec3(2.4, 1.6, 1.1) * pow(1. - uBang, 1.5) * .8;
   o = vec4(col, 1.) * uA;
 }`;
 
@@ -138,27 +151,6 @@ void main() {
   o = vec4(vCol.rgb * a * uAlpha, 0.);
 }`;
 
-/** Nodes where the brain would be, joined to their nearest neighbours. */
-function brain() {
-  let s = 11;
-  const rnd = () => ((s = (s * 16807) % 2147483647), s / 2147483647);
-  const at: number[][] = [];
-  while (at.length < 520) {
-    const x = rnd() * 2 - 1, y = rnd() * 2 - 1, z = rnd() * 2 - 1, r = Math.hypot(x, y, z);
-    if (r > 1 || r < 0.35 || Math.abs(x) < 0.06) continue;
-    at.push([x * 0.54, 0.4 + y * 0.42, -0.05 + z * 0.7]);
-  }
-  const out: number[] = [];
-  at.forEach((p, i) =>
-    at
-      .map((q, j) => [Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]), j])
-      .sort((a, b) => a[0] - b[0])
-      .slice(1, 5)
-      .forEach(([, j]) => j > i && out.push(...p, ...at[j], rnd())),
-  );
-  return new Float32Array(out);
-}
-
 export type StrokeView = {
   mode: StrokeMode;
   count?: number;
@@ -175,41 +167,79 @@ export type StrokeView = {
   shell?: number;
 };
 
+export type SkyView = { at: [number, number]; ground: RGB; glow: RGB; nebula: number; stars: number; bang?: number; shell?: number; alpha?: number };
+
 export function cosmos(gl: WebGL2RenderingContext) {
-  const sky = program(gl, SKY_VERT, SKY), st = program(gl, STROKE_VERT, STROKE_FRAG);
-  const none = gl.createVertexArray(), net = gl.createVertexArray(), data = brain(), links = data.length / 7;
-  gl.bindVertexArray(net);
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-  [3, 3, 1].forEach((n, i) => {
-    gl.enableVertexAttribArray(i);
-    gl.vertexAttribPointer(i, n, gl.FLOAT, false, 28, [0, 12, 24][i]);
-    gl.vertexAttribDivisor(i, 1);
-  });
+  const soft = program(gl, SKY_VERT, SOFT), sky = program(gl, SKY_VERT, SKY), st = program(gl, STROKE_VERT, STROKE_FRAG);
+  const none = gl.createVertexArray(), net = gl.createVertexArray(), buf = gl.createBuffer();
+  const tex = gl.createTexture(), fb = gl.createFramebuffer();
+  const hdr = gl.getExtension("EXT_color_buffer_float") ?? gl.getExtension("EXT_color_buffer_half_float");
+  let links = 0, dead = false, W = 0, H = 0;
+  work("brain").then((data) => {
+    if (dead || gl.isContextLost()) return;
+    gl.bindVertexArray(net);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    [3, 3, 1].forEach((n, i) => {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, n, gl.FLOAT, false, 28, [0, 12, 24][i]);
+      gl.vertexAttribDivisor(i, 1);
+    });
+    gl.bindVertexArray(null);
+    links = data.length / 7;
+  }).catch((e) => console.error(e));
 
   return {
-    sky: (w: number, h: number, t: number, v: { at: [number, number]; ground: RGB; glow: RGB; nebula: number; stars: number; bang?: number; shell?: number; alpha?: number }) => {
-      gl.viewport(0, 0, w, h);
-      gl.useProgram(sky.p);
+    ready: () => soft.ready() && sky.ready() && st.ready(),
+    sky: (w: number, h: number, t: number, v: SkyView) => {
+      const target = gl.getParameter(gl.FRAMEBUFFER_BINDING), bang = v.bang ?? 0, aw = Math.ceil(w / 2), ah = Math.ceil(h / 2);
       gl.bindVertexArray(none);
       gl.disable(gl.DEPTH_TEST);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform2f(sky.u("uRes"), w, h);
-      gl.uniform2f(sky.u("uAt"), ...v.at);
-      gl.uniform3f(sky.u("uGround"), ...v.ground);
-      gl.uniform3f(sky.u("uGlow"), ...v.glow);
-      gl.uniform1f(sky.u("uT"), t);
-      gl.uniform1f(sky.u("uNeb"), v.nebula);
-      gl.uniform1f(sky.u("uStars"), v.stars);
-      gl.uniform1f(sky.u("uBang"), v.bang ?? 0);
-      gl.uniform1f(sky.u("uShell"), v.shell ?? 0);
-      gl.uniform1f(sky.u("uA"), v.alpha ?? 1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.BLEND);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      if (W !== aw || H !== ah) {
+        [W, H] = [aw, ah];
+        gl.texImage2D(gl.TEXTURE_2D, 0, hdr ? gl.RGBA16F : gl.RGBA8, W, H, 0, gl.RGBA, hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+        for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR);
+        for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      }
+      // Cloud alone can be smaller still than fire.
+      const step = bang > 0 && bang < 1 ? 2 : 4, pw = Math.ceil(w / step), ph = Math.ceil(h / step);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.viewport(0, 0, pw, ph);
+      for (const x of [soft, sky]) {
+        if (x === sky) {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+          gl.viewport(0, 0, w, h);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+        }
+        gl.useProgram(x.p);
+        gl.uniform2f(x.u("uRes"), w, h);
+        gl.uniform2f(x.u("uAt"), ...v.at);
+        gl.uniform3f(x.u("uGround"), ...v.ground);
+        gl.uniform3f(x.u("uGlow"), ...v.glow);
+        gl.uniform1f(x.u("uT"), t);
+        gl.uniform1f(x.u("uNeb"), v.nebula);
+        gl.uniform1f(x.u("uStars"), v.stars);
+        gl.uniform1f(x.u("uBang"), bang);
+        gl.uniform1f(x.u("uShell"), v.shell ?? 0);
+        gl.uniform1f(x.u("uA"), v.alpha ?? 1);
+        gl.uniform1f(x.u("uStep"), step);
+        gl.uniform1i(x.u("uSoft"), 0);
+        gl.uniform2f(x.u("uPart"), w / step / W, h / step / H);
+        gl.uniform2f(x.u("uEdge"), (pw - 0.5) / W, (ph - 0.5) / H);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, null);
     },
     strokes: (w: number, h: number, t: number, dpr: number, v: StrokeView) => {
-      if (v.alpha <= 0.004) return;
+      if (v.alpha <= 0.004 || !st.ready() || (v.mode === NET && !links)) return;
       const m = Math.min(w, h), c = Math.cos(v.yaw ?? 0), s = Math.sin(v.yaw ?? 0), cp = Math.cos(v.pitch ?? 0), sp = Math.sin(v.pitch ?? 0);
       gl.viewport(0, 0, w, h);
       gl.useProgram(st.p);
@@ -232,11 +262,12 @@ export function cosmos(gl: WebGL2RenderingContext) {
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, v.mode === NET ? links : (v.count ?? 1000));
     },
     dispose: () => {
+      dead = true;
+      gl.deleteTexture(tex);
+      gl.deleteFramebuffer(fb);
       gl.deleteBuffer(buf);
       gl.deleteVertexArray(net);
       gl.deleteVertexArray(none);
-      gl.deleteProgram(sky.p);
-      gl.deleteProgram(st.p);
     },
   };
 }

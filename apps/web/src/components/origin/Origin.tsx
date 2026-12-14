@@ -94,22 +94,26 @@ function place(parts: HTMLElement[]) {
 }
 
 function Story({ root, acts: names }: { root: RefObject<HTMLDivElement>; acts: string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
+  const ref = useRef<HTMLDivElement>(null);
   const setup = useCallback(
     (gl: WebGL2RenderingContext): Scene => {
       const acts = names.split(" ").map((n) => NAMES.indexOf(n as ActId)), home = acts[0] === HERO;
-      const cam = film(gl), m = matter(gl), body = names === NAMES[JOIN] ? null : faces(gl, m.heads), woman = body ? null : she(gl), sky = cosmos(gl), page = root.current!;
-      const town = home ? city(gl) : null, dna = home ? helix(gl) : null;
+      const cam = film(gl), sky = cosmos(gl), m = matter(gl), page = root.current!;
+      // In the order the page will want them, so the first picture waits for nothing else.
+      const mats = [...new Set(acts.flatMap((i) => (i === FACE ? [STONE, MARBLE] : (ACTS[i].mat ?? []))))] as Material[];
+      const dna = home ? helix(gl) : null, body = names === NAMES[JOIN] ? null : faces(gl, mats, m.n, m.heads), woman = body ? null : she(gl), town = home ? city(gl) : null;
       const parts = Array.from(page.querySelectorAll<HTMLElement>("[data-act]"));
       const find = (q: string) => page.querySelector<HTMLElement>(q);
       const years = find("[data-years]"), kept = find("[data-kept]"), rule = find("[data-rule]"), gen = find("[data-gen]");
       const some = window.innerWidth < 760 ? 0.5 : 1;
-      let at = -1, bang = 0;
+      let at = -1, bang = 0, ground = "", ink: boolean | null = null;
+      const say = (el: HTMLElement, text: string) => el.textContent !== text && (el.textContent = text);
       return {
+        ready: () => cam.ready() && sky.ready() && m.ready(),
         dispose: () => [cam, m, body, woman, sky, town, dna].forEach((x) => x?.dispose()),
         draw: (f) => {
           const goal = place(parts);
-          at = at < 0 || f.still || Math.abs(goal - at) > 1.5 ? goal : at + (goal - at) * (1 - Math.exp(-f.dt * 7));
+          at = at < 0 || f.still || Math.abs(goal - at) > 1.5 ? goal : at + (goal - at) * (1 - Math.exp(-f.dt * 14));
           const n = Math.floor(at), t = at - n, last = n >= acts.length - 1, i = acts[n];
           const a = ACTS[i], b = last ? a : ACTS[acts[n + 1]];
           const start = Math.max(0.1, 1 - (window.innerHeight * 0.95) / parts[n].offsetHeight);
@@ -192,8 +196,10 @@ function Story({ root, acts: names }: { root: RefObject<HTMLDivElement>; acts: s
           }
           const heart0 = put(base, 0, heartY);
 
-          page.style.setProperty("--ground", `rgb(${blend(a.ground, b.ground, tint).map((v) => Math.round(v * 255)).join(" ")})`);
-          page.toggleAttribute("data-ink", (tint < 0.5 ? inkA : inkB) === 1);
+          // The page is only touched when something about it has changed.
+          const tone = `rgb(${blend(a.ground, b.ground, tint).map((v) => Math.round(v * 255)).join(" ")})`, dark = (tint < 0.5 ? inkA : inkB) === 1;
+          if (tone !== ground) page.style.setProperty("--ground", (ground = tone));
+          if (dark !== ink) page.toggleAttribute("data-ink", (ink = dark));
 
           // ─── Picture ───
           cam.begin(f.w, f.h);
@@ -245,12 +251,12 @@ function Story({ root, acts: names }: { root: RefObject<HTMLDivElement>; acts: s
             }
             bust(held);
             // Without, the light slips out of the head, and then there is none.
-const slip = lens(loose);
+            const slip = lens(loose);
             light([slip[0] + d * d * 0.25, slip[1] + d * 0.3 * Math.sin(d * 2.4)], glow * 0.85, loose.alpha * ease(0.08, 0.25, d) * (1 - ease(0.35, 0.92, d)));
             const step = RULE[Math.min(RULE.length - 1, Math.floor(d * RULE.length * 0.999))];
-            rule!.textContent = step.text;
-            gen!.textContent = step.gen.toLocaleString("en-US");
-            kept!.textContent = `${Math.round(100 - 97 * Math.pow(d, 1.2))}%`;
+            say(rule!, step.text);
+            say(gen!, step.gen.toLocaleString("en-US"));
+            say(kept!, `${Math.round(100 - 97 * Math.pow(d, 1.2))}%`);
           } else {
             if (i === FACE) {
               // Three million years in near-profile, then it turns and looks at you.
@@ -267,9 +273,9 @@ const slip = lens(loose);
                 solid.rig = NIGHT;
               }
               solid.blink *= ease(0.6, 0.7, inside);
-              years!.textContent = `${(Math.round((3_000_000 * Math.pow(0.1, grown)) / 10_000) * 10_000).toLocaleString("en-US")} years ago`;
+              say(years!, `${(Math.round((3_000_000 * Math.pow(0.1, grown)) / 10_000) * 10_000).toLocaleString("en-US")} years ago`);
               heartY = lerp(0.22, 0.36, grown);
-            } else if (i < FACE && years) years.textContent = "3,000,000 years ago";
+            } else if (i < FACE && years) say(years, "3,000,000 years ago");
 
             if (i === CITY && town && view) {
               // Dim through the night, then bright: the morning comes from the light in its head.
@@ -322,8 +328,8 @@ const slip = lens(loose);
     },
     [root, names],
   );
-  useScene(ref, setup, { antialias: false, startDpr: 1, maxDpr: 1.5 });
-  return <canvas ref={ref} className={s.canvas} aria-hidden />;
+  useScene(ref, setup);
+  return <div ref={ref} className={s.canvas} aria-hidden />;
 }
 
 /** Captions that take turns while their section is held on screen. `data-beat` is "from to", 0 to 1. */

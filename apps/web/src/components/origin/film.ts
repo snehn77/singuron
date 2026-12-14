@@ -1,4 +1,4 @@
-import { program } from "./gl";
+import { program, quality } from "./gl";
 
 /* Origin's camera: everything is drawn in high dynamic range, bright parts bleed
    light into their surroundings, and the result is graded for the screen. */
@@ -33,13 +33,13 @@ const LEVELS = 6;
 export function film(gl: WebGL2RenderingContext) {
   const hdr = gl.getExtension("EXT_color_buffer_float") ?? gl.getExtension("EXT_color_buffer_half_float");
   const format = hdr ? gl.RGBA16F : gl.RGBA8, type = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
-  const samples = Math.min(4, (gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array)?.[0] ?? 0);
+  const most = Math.min(4, (gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) as Int32Array)?.[0] ?? 0);
   const down = program(gl, QUAD, DOWN), up = program(gl, QUAD, UP), grade = program(gl, QUAD, GRADE);
   const none = gl.createVertexArray();
   const shot = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
   const target = () => ({ fb: gl.createFramebuffer(), tex: gl.createTexture(), w: 0, h: 0 });
   const full = target(), mips = Array.from({ length: LEVELS }, target);
-  let W = 0, H = 0;
+  let W = 0, H = 0, samples = -1;
 
   const size = (t: typeof full, w: number, h: number) => {
     t.w = Math.max(1, w);
@@ -53,8 +53,11 @@ export function film(gl: WebGL2RenderingContext) {
   };
 
   return {
+    ready: () => down.ready() && up.ready() && grade.ready(),
     begin: (w: number, h: number) => {
-      if (w !== W || h !== H) {
+      const want = Math.min(most, quality().samples);
+      if (w !== W || h !== H || want !== samples) {
+        samples = want;
         W = w;
         H = h;
         gl.bindRenderbuffer(gl.RENDERBUFFER, color);
@@ -130,7 +133,6 @@ export function film(gl: WebGL2RenderingContext) {
       gl.deleteRenderbuffer(color);
       gl.deleteRenderbuffer(depth);
       gl.deleteVertexArray(none);
-      for (const x of [down, up, grade]) gl.deleteProgram(x.p);
     },
   };
 }
