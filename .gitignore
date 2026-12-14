@@ -1,5 +1,6 @@
 node_modules/
 .next/
+out/
 dist/
 .turbo/
 .env
@@ -7,3 +8,4 @@ dist/
 .env.*.local
 *.tsbuildinfo
 .vercel
+.claude/
