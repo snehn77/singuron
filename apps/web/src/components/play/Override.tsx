@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Wordmark } from "@/components/site/SiteHeader";
+import { Wordmark } from "@/components/site/Wordmark";
 import { c, mono, sans, serif } from "@/components/site/theme";
 
 /* ─── Story data (from the wireframe) ──────────────────── */
