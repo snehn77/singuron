@@ -1,6 +1,7 @@
-import { program } from "./gl";
-import { scatter, type Heads } from "./heads";
+import { program, quality } from "./gl";
 import { HELIX } from "./helix";
+import type { people } from "./shapes";
+import { work } from "./workshop";
 
 /* Origin. One set of points is everything in the story: it is the singularity,
    then the burst, the first atom, the strand of life, and then a face. Nothing is
@@ -12,7 +13,8 @@ export type Shape = 0 | 1 | 2 | 3 | 4 | 5;
 const VERT = `${HELIX}
 layout(location=0) in vec3 aBurst; layout(location=1) in vec3 aAtom; layout(location=2) in vec3 aDir;
 layout(location=3) in vec3 aEarly; layout(location=4) in vec3 aHuman; layout(location=5) in vec3 nEarly; layout(location=6) in vec3 nHuman;
-layout(location=7) in vec4 aSeed; // three random numbers, then height, 0 at the crown
+layout(location=7) in vec3 aSeed; // three random numbers
+layout(location=8) in float aDown; // height, 0 at the crown
 uniform int uA, uB; uniform float uM, uT, uDrift, uTurn, uNeck, uInk, uPx, uAlpha, uVox;
 uniform mat3 uR; uniform vec2 uScale, uOff; uniform vec3 uCol, uHot;
 out vec4 vCol;
@@ -67,7 +69,7 @@ void main() {
   float lost = 0.;
   if (uDrift > 0.) {
     // Each slice slides on from where the last change left it: the face is rewritten ring by ring.
-    float y = aSeed.w, d = uDrift, band = floor(y * 46.);
+    float y = aDown, d = uDrift, band = floor(y * 46.);
     float h = fract(sin(band * 91.7) * 4375.5), h2 = fract(sin(band * 17.3) * 1375.5);
     float wave = sin(y * 9. + uT * .5) * .6 + sin(y * 23. - uT * .35) * .4;
     p.x += d * d * (wave * .30 + (h - .5) * .95 * smoothstep(.15, 1., d));
@@ -88,7 +90,7 @@ void main() {
   float al = mix(.42, mix(.26, 1., tone), solid);
   al *= mix(1., smoothstep(-.02, .10, facing), solid * (1. - lost));
   // The neck dissolves back into loose matter.
-  al *= mix(1., step(aSeed.z, smoothstep(mix(.97, .83, uNeck), mix(.78, .73, uNeck), aSeed.w) * 1.15), solid);
+  al *= mix(1., step(aSeed.z, smoothstep(mix(.97, .83, uNeck), mix(.78, .73, uNeck), aDown) * 1.15), solid);
 
   vec3 col = mix(uCol * mix(1., .50, solid * (1. - uInk)), uHot, lost * .9);
   if (uA == ${POINT} || uB == ${POINT}) col = mix(col, mix(vec3(1.), uCol, smoothstep(0., .5, length(p))), 1. - uInk);
@@ -147,127 +149,44 @@ export type MatterView = {
   neck?: number;
 };
 
-/** Seeded, so the universe comes out the same each visit. */
-function random(seed: number) {
-  let s = seed;
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/** Matter as it really clumped: knots with threads between them, and galaxies where they cross. */
-function burst(n: number, rnd: () => number) {
-  const knots = Array.from({ length: 150 }, () => {
-    const z = rnd() * 2 - 1, a = rnd() * Math.PI * 2, r = 0.35 + 3.4 * Math.pow(rnd(), 0.6), q = Math.sqrt(1 - z * z);
-    return [q * Math.cos(a) * r, q * Math.sin(a) * r, z * r];
-  });
-  const links: [number, number][] = [];
-  knots.forEach((k, i) =>
-    knots
-      .map((o, j) => [Math.hypot(k[0] - o[0], k[1] - o[1], k[2] - o[2]), j])
-      .sort((a, b) => a[0] - b[0])
-      .slice(1, 5)
-      .forEach(([, j]) => links.push([i, j])),
-  );
-  const out = new Float32Array(n * 3), gauss = () => (rnd() + rnd() + rnd() - 1.5) * 0.8;
-  const discs = [[0.95, 0.12, 1.5, 1.15, 1.05], [-1.5, 0.75, -0.6, 0.6, 0.5], [0.2, -1.15, 0.2, 0.5, 1.2], [2.3, 0.95, -1.2, 0.55, 0.2], [-0.5, 1.25, -2, 0.4, 0.9], [2.1, -1.0, 0, 0.4, 1.35], [-2.4, -0.8, -1, 0.6, 1.0], [0.7, 0.95, 1.2, 0.2, 0.6]];
-  for (let i = 0; i < n; i++) {
-    if (rnd() < 0.56) {
-      // Two spiral arms wound around a bright middle.
-      const [x, y, z, size, tip] = discs[Math.floor(Math.pow(rnd(), 1.8) * discs.length)];
-      const r = rnd() < 0.2 ? Math.pow(rnd(), 2) * 0.22 : 0.06 + 0.94 * Math.pow(rnd(), 0.8), arm = rnd() < 0.5 ? 0 : Math.PI;
-      const a = arm + Math.log(r + 0.12) * 3.1 + gauss() * (1.5 - 0.5 * r) + (rnd() < 0.3 ? rnd() * 6.3 : 0), u = Math.cos(a) * r * size, v = Math.sin(a) * r * size, t = gauss() * 0.05 * size * (1.2 - r);
-      const c = Math.cos(tip), s = Math.sin(tip), k = x;
-      out.set([x + u * Math.cos(k) - (v * c - t * s) * Math.sin(k) * 0.4, y + v * s * 0.75 + t * c + u * 0.22, z + v * c + u * Math.sin(k) * 0.3], i * 3);
-      continue;
-    }
-    const kind = rnd(), [a, b] = links[Math.floor(rnd() * links.length)], t = rnd();
-    const inKnot = kind >= 0.16 && kind < 0.4;
-    const wide = kind < 0.16 ? 0.9 : inKnot ? 0.07 : 0.035 + 0.07 * Math.abs(t - 0.5);
-    for (let k = 0; k < 3; k++)
-      out[i * 3 + k] = knots[a][k] + (inKnot ? 0 : (knots[b][k] - knots[a][k]) * t) + gauss() * wide + (k === 1 ? Math.sin(t * Math.PI) * 0.08 : 0);
-  }
-  return out;
-}
-
-/** Draws random numbers so that x turns up in proportion to f(x). */
-function sampler(f: (x: number) => number, lo: number, hi: number, rnd: () => number) {
-  const N = 2000, c = [0];
-  for (let i = 1; i <= N; i++) c.push(c[i - 1] + f(lo + ((i - 0.5) / N) * (hi - lo)));
-  return () => {
-    const t = rnd() * c[N];
-    let a = 0, b = N;
-    while (b - a > 1) {
-      const m = (a + b) >> 1;
-      if (c[m] < t) a = m;
-      else b = m;
-    }
-    return lo + ((a + rnd()) / N) * (hi - lo);
-  };
-}
-
-/** Hydrogen with its electron in the 4d state, drawn as often as it would be found there. */
-function atom(n: number, rnd: () => number) {
-  const radius = sampler((r) => Math.pow(r * r * r * (1 - r / 12) * Math.exp(-r / 4), 2), 0, 46, rnd);
-  const cos = sampler((c) => Math.pow(3 * c * c - 1, 2), -1, 1, rnd);
-  const out = new Float32Array(n * 3);
-  for (let i = 0; i < n; i++) {
-    const r = radius() / 27, c = cos(), s = Math.sqrt(1 - c * c), a = rnd() * Math.PI * 2;
-    out.set([r * s * Math.cos(a), r * c, r * s * Math.sin(a)], i * 3);
-  }
-  return out;
-}
-
-/** The arrangements take a moment to work out, so they are kept between pages. */
-let kept: Float32Array[] | null = null;
-function arrange(n: number) {
-  if (kept?.[0].length === n * 3) return kept;
-  const rnd = random(7), dir = new Float32Array(n * 3), seed = new Float32Array(n * 4);
-  for (let i = 0; i < n; i++) {
-    const z = rnd() * 2 - 1, a = rnd() * Math.PI * 2, q = Math.sqrt(1 - z * z);
-    dir.set([q * Math.cos(a), q * Math.sin(a), z], i * 3);
-    seed.set([rnd(), rnd(), rnd(), 0], i * 4);
-  }
-  // The heads come later, by `heads`.
-  return (kept = [burst(n, rnd), atom(n, rnd), dir, dir, dir, dir, dir, seed]);
-}
-
 export function matter(gl: WebGL2RenderingContext) {
   const small = window.innerWidth < 760;
   const n = small ? 117600 : 248000;
-  const { p, u } = program(gl, VERT, FRAG), core = program(gl, CORE_VERT, CORE_FRAG);
-  const vao = gl.createVertexArray(), none = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  const buffers = arrange(n).map((d, i) => {
-    const b = gl.createBuffer();
+  const dots = program(gl, VERT, FRAG), core = program(gl, CORE_VERT, CORE_FRAG), { p, u } = dots;
+  const vao = gl.createVertexArray(), none = gl.createVertexArray(), buffers: WebGLBuffer[] = [];
+  let dead = false, placed = false, peopled = false;
+  const lay = (i: number, size: number, d: Float32Array) => {
+    const b = gl.createBuffer()!;
+    gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
     gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(i);
-    gl.vertexAttribPointer(i, i === 7 ? 4 : 3, gl.FLOAT, false, 0, 0);
-    return b;
-  });
-  let ready = false;
+    gl.vertexAttribPointer(i, size, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    buffers.push(b);
+  };
+  const gone = () => dead || gl.isContextLost();
+  work("arrange", n).then((d) => {
+    if (gone()) return;
+    [d.burst, d.atom, d.dir].forEach((x, i) => lay(i, 3, x));
+    lay(7, 3, d.seed);
+    placed = true;
+  }).catch((e) => console.error(e));
 
   return {
+    n,
+    ready: () => dots.ready() && core.ready(),
     /** Lays the points out over both heads, once those have arrived. */
-    heads: (h: Heads) => {
-      const data = arrange(n);
-      if (data[3] === data[2]) {
-        const on = scatter(h, n);
-        [data[3], data[4], data[5], data[6]] = [on.early, on.human, on.nEarly, on.nHuman];
-        for (let i = 0; i < n; i++) data[7][i * 4 + 3] = Math.min(1, Math.max(0, (0.98 - on.human[i * 3 + 1]) / 2.6));
-      }
-      for (let i = 3; i < 8; i++) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, buffers[i]);
-        gl.bufferData(gl.ARRAY_BUFFER, data[i], gl.STATIC_DRAW);
-      }
-      ready = true;
+    heads: ({ on, height }: Awaited<ReturnType<typeof people>>) => {
+      if (gone()) return;
+      [on.early, on.human, on.nEarly, on.nHuman].forEach((x, i) => lay(3 + i, 3, x));
+      lay(8, 1, height);
+      peopled = true;
     },
     view: (v: MatterView, t: number, dpr: number) => {
-      if ((v.alpha ?? 1) <= 0.004 || (!ready && v.from >= EARLY)) return;
+      if ((v.alpha ?? 1) <= 0.004 || !placed || !dots.ready() || (!peopled && v.from >= EARLY)) return;
+      // All at one spot a few are as good as all of them; elsewhere fewer, larger points stand in for many.
+      const still = v.from === POINT && v.mix <= 0.001, share = still ? 0.03 : quality().points, fuller = still ? 1 : Math.pow(share, -0.38);
       const [x, y, w, h] = v.rect, m = Math.min(w, h);
       gl.viewport(x, y, w, h);
       gl.useProgram(p);
@@ -277,7 +196,7 @@ export function matter(gl: WebGL2RenderingContext) {
       gl.uniform2f(u("uScale"), (v.size * 2 * m) / w, (v.size * 2 * m) / h);
       gl.uniform2f(u("uOff"), v.offset[0], v.offset[1]);
       gl.uniform1i(u("uA"), v.from);
-      gl.uniform1i(u("uB"), !ready && v.to >= EARLY ? v.from : v.to);
+      gl.uniform1i(u("uB"), !peopled && v.to >= EARLY ? v.from : v.to);
       gl.uniform1f(u("uM"), v.mix);
       gl.uniform1f(u("uT"), t);
       gl.uniform1f(u("uDrift"), v.drift ?? 0);
@@ -286,17 +205,17 @@ export function matter(gl: WebGL2RenderingContext) {
       gl.uniform1f(u("uNeck"), v.neck ?? 0);
       gl.uniform1f(u("uInk"), v.ink);
       gl.uniform1f(u("uAlpha"), v.alpha ?? 1);
-      gl.uniform1f(u("uPx"), dpr * Math.min(1.5, Math.max(0.62, (v.size * m) / dpr / 330)));
+      gl.uniform1f(u("uPx"), fuller * dpr * Math.min(1.5, Math.max(0.62, (v.size * m) / dpr / 330)));
       gl.uniform3f(u("uCol"), ...v.color);
       gl.uniform3f(u("uHot"), ...v.hot);
       gl.disable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.drawArrays(gl.POINTS, 0, n);
+      gl.drawArrays(gl.POINTS, 0, Math.ceil(n * share));
     },
     /** The light at the centre, at a clip-space position in the rectangle. */
     light: (rect: Rect, at: [number, number], size: number, power: number, ink: number) => {
-      if (power <= 0.003) return;
+      if (power <= 0.003 || !core.ready()) return;
       gl.viewport(...rect);
       gl.useProgram(core.p);
       gl.bindVertexArray(none);
@@ -309,11 +228,10 @@ export function matter(gl: WebGL2RenderingContext) {
       gl.drawArrays(gl.POINTS, 0, 1);
     },
     dispose: () => {
+      dead = true;
       buffers.forEach((b) => gl.deleteBuffer(b));
       gl.deleteVertexArray(vao);
       gl.deleteVertexArray(none);
-      gl.deleteProgram(p);
-      gl.deleteProgram(core.p);
     },
   };
 }

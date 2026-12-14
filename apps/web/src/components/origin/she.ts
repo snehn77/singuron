@@ -1,7 +1,7 @@
 import { NOISE } from "./cosmos";
 import type { Rig } from "./faces";
-import { program } from "./gl";
-import { normals } from "./heads";
+import { program, quality } from "./gl";
+import { work } from "./workshop";
 
 /* The one who waits on the Join page: part human, part made. Her face and body come
    from the MakeHuman base mesh (CC0); her jacket was draped over her as cloth, and
@@ -10,7 +10,6 @@ import { normals } from "./heads";
 
 const EYE = { x: 0.27, y: 0, z: 0.9487, r: 0.1324 }, LENS = [0, -1.33, 0.52] as const;
 const SKIN = 0, CLOTH = 1, COLLAR = 2, PLATE = 3, LASH = 4, BROW = 5, TRIM = 6, CABLE = 7, EAR = 8, GEM = 9, EYES = 10;
-const SCALE = 4.2, SHADE = 2048;
 
 const POSE = `
 uniform mat3 uR; uniform vec2 uTurn; uniform highp float uT; uniform highp vec3 uKey;
@@ -28,7 +27,7 @@ vec3 sun(vec3 p) { vec3 u = normalize(cross(vec3(0., 1., 0.), uKey)), v = cross(
 const VERT = `${POSE}
 layout(location=0) in vec3 aP; layout(location=1) in vec3 aN; layout(location=2) in vec3 aBlink; layout(location=3) in vec4 aMore; // open, u, v, material
 uniform bool uShadow, uEyes; uniform vec2 uScale, uOff; uniform float uBlink;
-out vec3 vO, vP, vN, vL; out vec3 vMore; flat out int vM;
+out vec3 vO, vP, vN, vL; out vec3 vMore; flat out int vM; invariant gl_Position;
 void main() {
   vec3 p = aP + aBlink * uBlink, n = aN; vM = int(aMore.w * 255. + .5); vMore = aMore.xyz; vL = aP;
   if (uEyes) { p = vec3(gl_InstanceID == 0 ? ${EYE.x} : -${EYE.x}, ${EYE.y.toFixed(1)}, ${EYE.z}) + aP * ${EYE.r}; n = aP; vM = ${EYES}; vMore = vec3(1., 0., 0.); }
@@ -48,9 +47,14 @@ float lit(vec3 p, vec3 n, int taps, float wide) {
 }
 vec3 behind() { return normalize(vec3(-sign(uKey.x) * .90, .22, -.42)); }`;
 
+const NOT_EAR = `bool ear(vec3 q, int m) { return m == ${SKIN} && abs(q.x) > .56 && length(vec2(q.y + .165, q.z + .045)) < .212; } // where an ear was`;
+/** The outlines alone, for the shadow and for finding what is nearest. */
+const MASK = `in vec3 vO; flat in int vM; out vec4 o; ${NOT_EAR}
+void main() { if (ear(vO, vM)) discard; o = vec4(1.); }`, HAIR_MASK = `out vec4 o; void main() { o = vec4(1.); }`;
+
 const FRAG = `${NOISE}${POSE}${LIGHT}
-in vec3 vO, vP, vN, vL, vMore; flat in int vM; out vec4 o;
-uniform bool uShadow; uniform float uAlpha; uniform vec2 uGaze, uFade; uniform highp float uBlink;
+in vec3 vO, vP, vN, vL, vMore; flat in int vM; out vec4 o; ${NOT_EAR}
+uniform float uAlpha; uniform vec2 uGaze, uFade; uniform highp float uBlink;
 
 // The room she stands in: a tall soft window, a strip of fire behind, dark between.
 vec3 room(vec3 r, float rough) {
@@ -115,9 +119,8 @@ float relief(vec3 q, int m) {
 }
 
 void main() {
-  if (uShadow) { o = vec4(1.); return; }
   vec3 q = vO, N = normalize(vN), v = normalize(vec3(0., 0., 6.5) - vP); int m = vM; bool inside = !gl_FrontFacing;
-  if (m == ${SKIN} && abs(q.x) > .56 && length(vec2(q.y + .165, q.z + .045)) < .212) discard; // where an ear was
+  if (ear(q, m)) discard;
   if (inside || m == ${LASH} || m == ${BROW}) N = dot(N, v) < 0. ? -N : N;
   if (m < ${LASH}) {
     vec3 x = dFdx(vO), y = dFdy(vO); // relief, tilted into the pose by way of the surface itself
@@ -200,7 +203,7 @@ void main() {
 const HAIR_VERT = `${POSE}
 layout(location=0) in vec3 aWho; layout(location=1) in vec4 aHow; // three guides; their weights, then two numbers of its own
 uniform highp sampler2D uGuides; uniform bool uShadow; uniform vec2 uScale, uOff; uniform float uPx, uWide; uniform int uLast;
-out vec3 vP, vT; out vec4 vH; // along, open, own number, across
+out vec3 vP, vT; out vec4 vH; invariant gl_Position; // along, open, own number, across
 vec4 at(int i) { float z = 1. - aHow.x - aHow.y; ivec3 g = ivec3(aWho + .5); return texelFetch(uGuides, ivec2(i, g.x), 0) * aHow.x + texelFetch(uGuides, ivec2(i, g.y), 0) * aHow.y + texelFetch(uGuides, ivec2(i, g.z), 0) * z; }
 vec3 stray(vec3 p, float s) {
   float a = aHow.z * 6.283, b = aHow.w * 6.283, loose = step(.94, fract(aHow.z * 37.));
@@ -220,10 +223,9 @@ void main() {
 }`;
 
 const HAIR_FRAG = `${POSE}${LIGHT}
-in vec3 vP, vT; in vec4 vH; out vec4 o; uniform bool uShadow; uniform float uAlpha; uniform vec2 uFade;
+in vec3 vP, vT; in vec4 vH; out vec4 o; uniform float uAlpha; uniform vec2 uFade;
 float gloss(vec3 t, vec3 h, float e) { float d = dot(t, h); return pow(sqrt(max(0., 1. - d * d)), e) * smoothstep(-1., 0., d); }
 void main() {
-  if (uShadow) { o = vec4(1.); return; }
   vec3 v = normalize(vec3(0., 0., 6.5) - vP), t = normalize(vT), w = normalize(cross(t, v)), n = normalize(cross(w, t) + w * vH.w * .7), b = behind();
   float s = vH.x, own = vH.z, open = vH.y, sh = lit(vP, v * 2., 6, .007);
   vec3 tint = mix(vec3(.42, .32, .24), vec3(.80, .73, .66), smoothstep(.0, .22, s)) * (.78 + .34 * own), u = normalize(vP - uR * vec3(0., .1, 0.));
@@ -238,56 +240,11 @@ void main() {
   float fade = smoothstep(uFade.x, uFade.y, (transpose(uR) * vP).y) * uAlpha; o = vec4(col * fade, fade);
 }`;
 
-async function read() {
-  const res = await fetch("/origin/she.bin");
-  if (!res.ok || !res.body) throw new Error(`she: ${res.status}`);
-  const raw = new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-  const [count, quads, guides, steps] = new Uint32Array(raw.buffer, 0, 4);
-  let at = 16;
-  // Differences, low bytes first and high bytes after, as in heads.bin.
-  const points = (n: number) => {
-    const out = new Float32Array(n * 3);
-    for (let k = 0; k < 3; k++, at += n * 2) for (let i = 0, v = 0; i < n; i++) out[i * 3 + k] = ((v = ((v + (raw[at + i] | (raw[at + n + i] << 8))) << 16) >> 16) / 32767) * SCALE;
-    return out;
-  };
-  const at0 = points(count), blink = points(count), more = new Uint8Array(count * 4);
-  for (let k = 0; k < 4; k++, at += count) for (let i = 0; i < count; i++) more[i * 4 + k] = raw[at + i];
-  const n = quads * 4, corner = new Uint32Array(n), index = new Uint32Array(quads * 6);
-  for (let i = 0, v = 0; i < n; i++) corner[i] = v = (v + (raw[at + i] | (raw[at + n + i] << 8) | (raw[at + 2 * n + i] << 16))) & 0xffffff;
-  at += n * 3;
-  for (let i = 0; i < quads; i++) {
-    const [a, b, c, d] = corner.subarray(i * 4, i * 4 + 4);
-    index.set([a, b, c, a, c, d], i * 6);
-  }
-  const line = points(guides * steps), strand = new Float32Array(guides * steps * 4);
-  for (let i = 0; i < guides * steps; i++) strand.set([line[i * 3], line[i * 3 + 1], line[i * 3 + 2], raw[at + i] / 255], i * 4);
-  return { at: at0, blink, more, index, normal: normals(at0, index), strand, guides, steps };
-}
-
-/** Every hair lies among three neighbouring guides. Seven numbers each: the guides, two weights, and two of its own. */
-function hairs(strand: Float32Array, guides: number, steps: number, n: number) {
-  let s = 9;
-  const rnd = () => ((s = (s * 48271) % 2147483647), s / 2147483647), out = new Float32Array(n * 7), mid = Math.floor(steps / 2);
-  const gap = (a: number, b: number, i: number) => Math.hypot(...[0, 1, 2].map((k) => strand[(a * steps + i) * 4 + k] - strand[(b * steps + i) * 4 + k]));
-  // Neighbours must start together and stay together, or hair would stretch across the parting.
-  const near = Array.from({ length: guides }, (_, a) =>
-    Array.from({ length: guides }, (_, b) => [gap(a, b, 0) + 0.35 * gap(a, b, mid) + 0.25 * gap(a, b, steps - 1), b])
-      .sort((x, y) => x[0] - y[0]).slice(1, 6).filter((x) => x[0] < 0.42).map((x) => x[1]),
-  );
-  for (let i = 0; i < n; i++) {
-    const a = i % guides, b = near[a][Math.floor(rnd() * near[a].length)] ?? a, c = near[a][Math.floor(rnd() * near[a].length)] ?? a;
-    let x = rnd(), y = rnd();
-    if (x + y > 1) [x, y] = [1 - x, 1 - y];
-    out.set([a, b, c, 1 - x - y, x, rnd(), rnd()], i * 7);
-  }
-  return out;
-}
-
 export type SheView = { size: number; offset: [number, number]; yaw: number; turn: [yaw: number, pitch: number]; gaze: [number, number]; blink: number; rig: Rig; fade: [number, number] };
 
 export function she(gl: WebGL2RenderingContext) {
-  const small = window.innerWidth < 760, body = program(gl, VERT, FRAG), hair = program(gl, HAIR_VERT, HAIR_FRAG);
-  const gone: (() => void)[] = [() => gl.deleteProgram(body.p), () => gl.deleteProgram(hair.p)];
+  const small = window.innerWidth < 760, body = program(gl, VERT, FRAG), hair = program(gl, HAIR_VERT, HAIR_FRAG), bodyMask = program(gl, VERT, MASK), hairMask = program(gl, HAIR_VERT, HAIR_MASK), all = [bodyMask, hairMask, body, hair];
+  const gone: (() => void)[] = [];
   const buffer = (kind: number, data: ArrayBufferView) => {
     const b = gl.createBuffer();
     gl.bindBuffer(kind, b);
@@ -320,20 +277,25 @@ export function she(gl: WebGL2RenderingContext) {
     buffer(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(around));
   });
   const shade = gl.createTexture(), fb = gl.createFramebuffer(), guides = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, shade);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADE, SHADE);
-  for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR);
-  for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shade, 0);
-  gl.drawBuffers([gl.NONE]);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  let side = 0;
+  const resize = (size: number) => {
+    if (size === side) return;
+    side = size;
+    gl.bindTexture(gl.TEXTURE_2D, shade);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR);
+    for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shade, 0);
+    gl.drawBuffers([gl.NONE]);
+  };
   gone.push(() => gl.deleteTexture(shade), () => gl.deleteTexture(guides), () => gl.deleteFramebuffer(fb));
 
   const strands = small ? 8000 : 17000;
   let made: { skin: WebGLVertexArrayObject | null; n: number; hair: WebGLVertexArrayObject | null; steps: number } | null = null, dead = false, since = 0;
-  read().then((d) => {
+  work("woman", strands).then((d) => {
     if (dead || gl.isContextLost()) return;
     const skin = array(() => {
       [d.at, d.normal, d.blink].forEach((a, i) => (buffer(gl.ARRAY_BUFFER, a), field(i, 3)));
@@ -342,7 +304,7 @@ export function she(gl: WebGL2RenderingContext) {
       buffer(gl.ELEMENT_ARRAY_BUFFER, d.index);
     });
     const tress = array(() => {
-      buffer(gl.ARRAY_BUFFER, hairs(d.strand, d.guides, d.steps, strands));
+      buffer(gl.ARRAY_BUFFER, d.hair);
       field(0, 3, gl.FLOAT, false, 28, 0, 1);
       field(1, 4, gl.FLOAT, false, 28, 12, 1);
     });
@@ -355,11 +317,12 @@ export function she(gl: WebGL2RenderingContext) {
 
   return {
     draw: (w: number, h: number, t: number, still: boolean, v: SheView) => {
-      if (!made) return;
+      if (!made || !all.every((x) => x.ready())) return;
       since ||= t;
       const it = made, m = Math.min(w, h), c = Math.cos(v.yaw), s = Math.sin(v.yaw), kl = Math.hypot(...v.rig.key), alpha = still ? 1 : Math.min(1, (t - since) / 1.2);
       const target = gl.getParameter(gl.FRAMEBUFFER_BINDING), R = [c, 0, -s, 0, 1, 0, s, 0, c];
-      for (const x of [body, hair]) {
+      const share = small ? 1 : Math.max(0.5, quality().points), count = Math.ceil(strands * share);
+      for (const x of all) {
         gl.useProgram(x.p);
         gl.uniformMatrix3fv(x.u("uR"), false, R);
         gl.uniform2f(x.u("uTurn"), ...v.turn);
@@ -374,14 +337,14 @@ export function she(gl: WebGL2RenderingContext) {
         gl.uniform3f(x.u("uFill"), ...v.rig.fill);
         gl.uniform3f(x.u("uLens"), c * LENS[0] + s * LENS[2], LENS[1], c * LENS[2] - s * LENS[0]);
         gl.uniform1i(x.u("uShade"), 2);
+        gl.uniform1i(x.u("uGuides"), 3);
+        gl.uniform1i(x.u("uLast"), it.steps - 1);
+        gl.uniform3f(x.u("uAccent"), ...v.rig.accent);
+        gl.uniform2f(x.u("uGaze"), ...v.gaze);
+        gl.uniform1f(x.u("uBlink"), v.blink);
       }
-      gl.uniform1i(hair.u("uGuides"), 3);
-      gl.uniform1i(hair.u("uLast"), it.steps - 1);
-      gl.useProgram(body.p);
-      gl.uniform3f(body.u("uAccent"), ...v.rig.accent);
-      gl.uniform2f(body.u("uGaze"), ...v.gaze);
-      gl.uniform1f(body.u("uBlink"), v.blink);
-      const solid = (shadow: boolean) => {
+      const solid = (shadow: boolean, lit = false) => {
+        const body = lit ? all[2] : bodyMask;
         gl.useProgram(body.p);
         gl.uniform1i(body.u("uShadow"), shadow ? 1 : 0);
         gl.uniform1i(body.u("uEyes"), 0);
@@ -392,20 +355,22 @@ export function she(gl: WebGL2RenderingContext) {
         gl.bindVertexArray(eyes);
         gl.drawElementsInstanced(gl.TRIANGLES, around.length, gl.UNSIGNED_SHORT, 0, 2);
       };
-      const tress = (shadow: boolean) => {
+      const tress = (shadow: boolean, lit = false) => {
+        const hair = lit ? all[3] : hairMask;
         gl.useProgram(hair.p);
         gl.uniform1i(hair.u("uShadow"), shadow ? 1 : 0);
         gl.uniform1f(hair.u("uPx"), shadow ? 0.004 : 1 / (v.size * m));
-        gl.uniform1f(hair.u("uWide"), (shadow ? 0.006 : 0.0026) * (small ? 1.5 : 1));
+        gl.uniform1f(hair.u("uWide"), (shadow ? 0.006 : 0.0026) * (small ? 1.5 : Math.pow(share, -0.6)));
         gl.bindVertexArray(it.hair);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, it.steps * 2, shadow ? strands >> 2 : strands);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, it.steps * 2, shadow ? count >> 2 : count);
       };
+      resize(Math.round(2048 * quality().shade));
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, guides);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.viewport(0, 0, SHADE, SHADE);
+      gl.viewport(0, 0, side, side);
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
       gl.disable(gl.BLEND);
@@ -424,8 +389,8 @@ export function she(gl: WebGL2RenderingContext) {
       gl.colorMask(true, true, true, true);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      solid(false);
-      tress(false);
+      solid(false, true);
+      tress(false, true);
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);

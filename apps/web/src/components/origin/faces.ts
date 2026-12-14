@@ -1,6 +1,8 @@
 import { NOISE } from "./cosmos";
-import { program } from "./gl";
-import { EYE, loadHeads } from "./heads";
+import { program, quality } from "./gl";
+import { EYE } from "./heads";
+import type { people } from "./shapes";
+import { work } from "./workshop";
 
 /* Origin's heads, made solid: carved stone, then marble with living eyes, then
    glass, then a machine. One camera with the points and the strokes of light. */
@@ -29,7 +31,7 @@ const VERT = `${PLACE}
 layout(location=0) in vec3 aHuman; layout(location=1) in vec3 aEarly; layout(location=2) in vec3 aBlink;
 layout(location=3) in vec3 nHuman; layout(location=4) in vec3 nEarly; layout(location=5) in vec2 aOpen;
 uniform int uPart; uniform bool uShadow; uniform vec2 uScale, uOff;
-out vec3 vO, vP, vN, vL; out float vAO;
+out vec3 vO, vP, vN, vL; out float vAO; invariant gl_Position;
 void main() {
   vec3 p, n; vAO = 1.; vO = aHuman; vL = vec3(0.);
   if (uPart == 0) {
@@ -49,11 +51,65 @@ void main() {
   gl_Position = vec4(p.xy * uScale + uOff * w, -p.z * .12 * w, w);
 }`;
 
-const FRAG = `${NOISE}
+/** What every program for the heads begins with: whether there is anything here at all, and if so which of the two materials. */
+const COVER = `${NOISE}
 precision highp sampler2DShadow;
 in vec3 vO, vP, vN, vL; in float vAO; out vec4 o;
-uniform mat3 uR; uniform highp int uPart; uniform bool uShadow, uGlassPass; uniform int uA, uB;
-uniform highp float uT, uDrift, uM, uBlink; uniform float uFront, uShow, uAlpha, uGaps, uPaper; uniform vec2 uGaze, uFade, uRes; uniform highp vec3 uKey;
+uniform mat3 uR; uniform highp int uPart; uniform highp float uT, uDrift, uM, uBlink; uniform float uFront, uShow, uGaps;
+// ── Places we have not proven: there, the face is simply missing ──
+float gap(vec3 q) {
+  float g = 9.;
+  g = min(g, length((q - vec3(.34, .52, .75)) / vec3(.27, .20, .6)));
+  g = min(g, length((q - vec3(-.42, -.28, .8)) / vec3(.17, .16, .5)));
+  g = min(g, length((q - vec3(.36, -.62, .7)) / vec3(.21, .16, .5)));
+  g = min(g, length((q - vec3(-.30, .42, .9)) / vec3(.15, .10, .5)));
+  g = min(g, length((q - vec3(-.10, -.87, .9)) / vec3(.15, .08, .5)));
+  return g + .16 * (noise(q * 11.) - .5) + .10 * (noise(q * 27.) - .5);
+}
+
+// Anything missing is discarded. The rest reports how near it is to an edge, and whether the front has passed it.
+bool next(vec3 q, bool back, out float edge, out float cut, out float turn, out bool inner) {
+  edge = 0.; cut = 0.; turn = 0.; inner = back && uPart == 0; bool on = uFront >= 1.;
+  if (uShow < 1. || (uFront > 0. && uFront < 1.)) {
+    // Coming together, or coming apart.
+    float grain = noise(q * 4.) * .55 + noise(q * 15.) * .3 + noise(q * 46.) * .15;
+    if (uShow < 1.) {
+      float s = uShow * 1.12 - mix(grain, .5, uPart == 0 ? 0. : .6); if (s < 0.) discard;
+      edge = smoothstep(.045, 0., s);
+    }
+    if (uFront > 0. && uFront < 1.) {
+      // One material gives way to the next along a moving front.
+      float f = uFront * 1.5 - (grain * .5 + (1. - clamp((q.y + 1.1) * .48, 0., 1.)) * .5) - .12;
+      on = f > 0.; turn = smoothstep(.022, 0., abs(f));
+    }
+  }
+  if (uGaps > 0. && uPart == 0) {
+    // Where the ray goes in through a gap it may still meet the broken edge, which has thickness.
+    float g = gap(q) - uGaps; vec3 in0 = -(transpose(uR) * normalize(vec3(0., 0., 6.5) - vP));
+    if (g < 0.) { if (inner || vAO < .5 || gap(q + in0 * .085) - uGaps < 0.) discard; cut = 1.; }
+    if (vAO < .05 && cut < .5) inner = true;
+  }
+  return on;
+}
+bool ear(vec3 q) { return uPart == 0 && abs(q.x) > .56 && length(vec2(q.y - ${EAR.y}, q.z)) < .262; }
+`;
+
+/** The outline alone, for the shadow and for finding what is nearest. */
+const MASK = `${COVER}
+uniform int uA, uB; uniform bool uGlassPass;
+void main() {
+  float e, c, t; bool i; int m = next(vO, !gl_FrontFacing, e, c, t, i) ? uB : uA;
+  if (uPart == 2 && m != ${ROBOT}) discard;
+  if (m == ${ROBOT} && ear(vO)) discard;
+  if ((m == ${GLASS}) != uGlassPass) discard;
+  o = vec4(1.);
+}`;
+
+/** One material to a program: small enough to be ready long before it is needed. */
+const paint = (M: Material) => `${COVER}
+#define M ${M}
+const int m = M;
+uniform float uAlpha, uPaper; uniform vec2 uGaze, uFade, uRes; uniform highp vec3 uKey; uniform bool uSecond;
 uniform vec3 uKeyCol, uRim, uFill, uAccent, uEdge; uniform sampler2DShadow uShade;
 
 float ridge(vec3 p) { return 1. - abs(2. * noise(p) - 1.); }
@@ -114,39 +170,11 @@ float relief(vec3 q, int m) {
   return 0.;
 }
 
-// ── Places we have not proven: there, the face is simply missing ──
-float gap(vec3 q) {
-  float g = 9.;
-  g = min(g, length((q - vec3(.34, .52, .75)) / vec3(.27, .20, .6)));
-  g = min(g, length((q - vec3(-.42, -.28, .8)) / vec3(.17, .16, .5)));
-  g = min(g, length((q - vec3(.36, -.62, .7)) / vec3(.21, .16, .5)));
-  g = min(g, length((q - vec3(-.30, .42, .9)) / vec3(.15, .10, .5)));
-  g = min(g, length((q - vec3(-.10, -.87, .9)) / vec3(.15, .08, .5)));
-  return g + .16 * (noise(q * 11.) - .5) + .10 * (noise(q * 27.) - .5);
-}
-
 void main() {
-  vec3 q = vO; float edge = 0., cut = 0.; bool inner = !gl_FrontFacing && uPart == 0;
-  // Coming together, or coming apart.
-  float grain = noise(q * 4.) * .55 + noise(q * 15.) * .3 + noise(q * 46.) * .15;
-  if (uShow < 1.) {
-    float s = uShow * 1.12 - mix(grain, .5, uPart == 0 ? 0. : .6); if (s < 0.) discard;
-    edge = smoothstep(.045, 0., s);
-  }
-  if (uGaps > 0. && uPart == 0) {
-    // Where the ray goes in through a gap it may still meet the broken edge, which has thickness.
-    float g = gap(q) - uGaps; vec3 in0 = -(transpose(uR) * normalize(vec3(0., 0., 6.5) - vP));
-    if (g < 0.) { if (inner || vAO < .5 || gap(q + in0 * .085) - uGaps < 0.) discard; cut = 1.; }
-    if (vAO < .05 && cut < .5) inner = true;
-  }
-  // One material gives way to the next along a moving front.
-  float f = uFront * 1.5 - (grain * .5 + (1. - clamp((q.y + 1.1) * .48, 0., 1.)) * .5) - .12; bool next = uFront >= 1. || (uFront > 0. && f > 0.);
-  int m = next ? uB : uA; float turn = uFront > 0. && uFront < 1. ? smoothstep(.022, 0., abs(f)) : 0.;
-  bool robot = m == ${ROBOT};
+  vec3 q = vO; float edge, cut, turn; bool inner, robot = m == ${ROBOT};
+  if (next(q, !gl_FrontFacing, edge, cut, turn, inner) != uSecond) discard;
   if (uPart == 2 && !robot) discard;
-  if (robot && uPart == 0 && abs(q.x) > .56 && length(vec2(q.y - ${EAR.y}, q.z)) < .262) discard;
-  if ((m == ${GLASS}) != uGlassPass) discard;
-  if (uShadow) { o = vec4(1.); return; }
+  if (robot && ear(q)) discard;
 
   vec3 N0 = normalize(vN); if (inner) N0 = -N0;
   if (uPart == 0 && m != ${GLASS}) {
@@ -158,12 +186,14 @@ void main() {
   float nv = max(dot(n, v), 0.), ao = vAO, fres = pow(1. - nv, 5.);
   float fade = smoothstep(uFade.x, uFade.y, q.y);
 
-  if (m == ${GLASS}) {
+#if M == ${GLASS}
+  {
     vec3 c = room(r, .5) * vec3(.5, .75, 1.2) * (.07 + .9 * fres) * 1.1 + uKeyCol * vec3(.6, .8, 1.1) * pow(max(dot(r, uKey), 0.), 90.) * .55 + uRim * pow(1. - nv, 2.6) * .85 + uAccent * .020;
     if (uPart == 1) c = uAccent * (.06 + .5 * smoothstep(.06, .0, abs(length(vL.xy - uGaze * .2) - .42)) * step(0., vL.z));
     c += uEdge * (edge + turn) * 1.5;
-    o = vec4(c, .10 + .5 * fres) * fade * uAlpha; return;
+    o = vec4(c, .10 + .5 * fres) * fade * uAlpha;
   }
+#else
 
   vec3 alb, emit = vec3(0.), sub = vec3(0.); float rough = .5, f0 = .04, coat = 0.;
   if (inner) {
@@ -184,34 +214,50 @@ void main() {
     // Eyes.
     vec3 g = normalize(vec3(uGaze * vec2(.30, .20), 1.)), l = normalize(vL); float c = dot(l, g), d = acos(clamp(c, -1., 1.));
     vec3 tx = normalize(vec3(g.z, 0., -g.x)), ty = cross(g, tx); vec2 ip = vec2(dot(l, tx), dot(l, ty)); float an = atan(ip.y, ip.x);
-    if (m == ${STONE} || m == ${PLASTER}) { alb = m == ${PLASTER} ? vec3(.80, .785, .755) : vec3(.17, .13, .10) * (.7 + .6 * noise(q * 30.)); alb *= mix(.25, 1., smoothstep(.10, .22, d)) * mix(.55, 1., smoothstep(.02, .06, abs(d - .48))); rough = .85; }
-    else if (robot) {
+#if M == ${STONE} || M == ${PLASTER}
+    { alb = m == ${PLASTER} ? vec3(.80, .785, .755) : vec3(.17, .13, .10) * (.7 + .6 * noise(q * 30.)); alb *= mix(.25, 1., smoothstep(.10, .22, d)) * mix(.55, 1., smoothstep(.02, .06, abs(d - .48))); rough = .85; }
+#elif M == ${ROBOT}
+    {
       alb = vec3(.012); rough = .06; f0 = .06;
       emit = uAccent * (1.5 * smoothstep(.055, .015, abs(d - .40)) + .9 * smoothstep(.13, .03, d) + .22 * smoothstep(.40, .1, d) * (.5 + .5 * sin(an * 24. + uT)));
-    } else {
+    }
+#else
+    {
       float iris = smoothstep(.50, .46, d), pupil = smoothstep(.20, .165, d), fib = noise(vec3(an * 9., d * 5., 1.)) * .6 + noise(vec3(an * 26., d * 9., 4.)) * .4;
       vec3 ic = mix(vec3(.14, .075, .035), vec3(.34, .20, .095), fib) * (.6 + .7 * smoothstep(.42, .22, d)) * (1. - .8 * smoothstep(.40, .49, d));
       alb = mix(vec3(.80, .74, .69) - vec3(.10, .16, .16) * smoothstep(.65, 1.2, d), mix(ic * 1.25, vec3(.006), pupil), iris); rough = .05; f0 = .03;
       n = normalize(mix(n, uR * l, .9)); r = reflect(-v, n);
     }
+#endif
     // The lids shade them.
     ao = mix(.42, 1., smoothstep(.36, .0, l.y + .12)) * mix(.6, 1., smoothstep(.80, .35, abs(l.x)));
-  } else if (uPart == 2) {
+  }
+#if M == ${ROBOT}
+  else if (uPart == 2) {
     float rr = length(vL.yz), lip = smoothstep(.02, .0, abs(rr - .155)); alb = mix(vec3(.70, .71, .72), vec3(.03), step(rr, .165)); rough = .22; f0 = .05; coat = 1.;
     emit = uAccent * 1.5 * lip; alb *= .5 + .5 * smoothstep(0., .02, abs(rr - .21));
     if (rr < .13) { alb = vec3(.20, .21, .23) * (.6 + .4 * sin(atan(vL.y, vL.z) * 60.)); f0 = .5; rough = .3; }
-  } else if (m == ${STONE}) {
-    float t = fbm(q * 5.), crack = fracture(q * 2.1), where = smoothstep(.40, .62, noise(q * 1.9 + 3.));
+  }
+#endif
+#if M == ${STONE}
+  else {
+    float t = fbm(q * 5.), where = smoothstep(.40, .62, noise(q * 1.9 + 3.)), crack = where > 0. ? fracture(q * 2.1) : 1.;
     alb = mix(vec3(.085, .064, .050), vec3(.30, .225, .165), smoothstep(.2, .75, t)) * (.75 + .5 * noise(q * 38.)); rough = .72; alb *= 1. - .8 * smoothstep(.035, .006, crack) * where;
     // Something is already warm in there.
 emit = vec3(1.7, .48, .07) * (smoothstep(.020, .004, crack) + .10 * smoothstep(.14, .0, crack)) * where * (.75 + .3 * sin(uT * 1.1 + q.y * 5.)) * (.45 + uFront * 1.8);
-  } else if (m == ${PLASTER}) {
+  }
+#elif M == ${PLASTER}
+  else {
     alb = vec3(.82, .805, .775) * (.94 + .09 * fbm(q * 4.)); rough = .62; sub = vec3(.30, .26, .20) * .3;
-  } else if (m == ${MARBLE}) {
+  }
+#elif M == ${MARBLE}
+  else {
     float w = fbm(q * 2.2), vein = pow(ridge(q * 1.5 + w * 2.6), 22.);
     alb = mix(vec3(.70, .60, .52), vec3(.40, .33, .29), vein * .10) * (.95 + .07 * noise(q * 9.)); rough = .34; f0 = .045;
     sub = vec3(.55, .20, .10) * .34;
-  } else {
+  }
+#else
+  else {
     float e = plate(q), sm = seam(q); bool face = e > 0. && q.y > -1.0; coat = 1.; f0 = .05;
     float socket = length((vec2(abs(q.x), q.y) - vec2(.275, .0)) / vec2(.185, .105)); 
     if (face) {
@@ -232,6 +278,7 @@ emit = vec3(1.7, .48, .07) * (smoothstep(.020, .004, crack) + .10 * smoothstep(.
     float run = exp(-pow((fract(q.y * .35 - uT * .16) - .5) / .07, 2.));
     emit += uAccent * smoothstep(.008, .002, abs(e)) * step(-1.0, q.y) * (.35 + 2.2 * run);
   }
+#endif
 
   // ── Light ──
   float nl = dot(n, uKey), sh = shade(normalize(uR * normalize(vN)));
@@ -249,6 +296,7 @@ emit = vec3(1.7, .48, .07) * (smoothstep(.020, .004, crack) + .10 * smoothstep(.
   if (cut > 0.) col = alb * (uFill * 1.1 + uKeyCol * .45) + vec3(.20, .10, .03);
   col += uEdge * (edge * 2.2 + turn * 1.3);
   o = vec4(col * fade, fade) * uAlpha;
+#endif
 }`;
 
 export type Rig = { key: XYZ; keyCol: RGB; rim: RGB; fill: RGB; accent: RGB };
@@ -276,11 +324,10 @@ export type FaceView = {
   fade?: [number, number];
 };
 
-const SHADE = 1536;
-
-export function faces(gl: WebGL2RenderingContext, onReady?: (h: Awaited<ReturnType<typeof loadHeads>>) => void) {
-  const { p, u } = program(gl, VERT, FRAG);
-  const gone: (() => void)[] = [() => gl.deleteProgram(p)];
+/** `mats` are the materials this page uses, in the order they will be wanted; `n` is how many points to lay over the heads. */
+export function faces(gl: WebGL2RenderingContext, mats: Material[], n: number, onReady?: (h: Awaited<ReturnType<typeof people>>) => void) {
+  const mask = program(gl, VERT, MASK), paints = new Map(mats.map((m) => [m, program(gl, VERT, paint(m))]));
+  const gone: (() => void)[] = [];
   const mesh = (attrs: [number, number, ArrayBufferView, number, boolean][], index: Uint32Array) => {
     const vao = gl.createVertexArray(), ib = gl.createBuffer();
     gl.bindVertexArray(vao);
@@ -323,97 +370,121 @@ export function faces(gl: WebGL2RenderingContext, onReady?: (h: Awaited<ReturnTy
   const disc = mesh([[0, 3, new Float32Array(at), gl.FLOAT, false], [1, 3, new Float32Array(nor), gl.FLOAT, false]], grid((line.length - 1) * 2 - 1, 72));
 
   const tex = gl.createTexture(), fb = gl.createFramebuffer();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADE, SHADE);
-  for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR);
-  for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
-  gl.drawBuffers([gl.NONE]);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gone.push(() => gl.deleteTexture(tex), () => gl.deleteFramebuffer(fb));
+  let shade = 0;
+  const resize = (size: number) => {
+    if (size === shade) return;
+    shade = size;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.LINEAR);
+    for (const q of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, q, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+    gl.drawBuffers([gl.NONE]);
+  };
 
-  let skin: { vao: WebGLVertexArrayObject | null; n: number } | null = null, dead = false, since = 0;
-  loadHeads().then((h) => {
+  let skin: { vao: WebGLVertexArrayObject | null; n: number } | null = null, dead = false;
+  work("people", n).then((all) => {
     if (dead || gl.isContextLost()) return;
+    const h = all.heads;
     skin = mesh([[0, 3, h.human, gl.FLOAT, false], [1, 3, h.early, gl.FLOAT, false], [2, 3, h.blink, gl.FLOAT, false], [3, 3, h.nHuman, gl.FLOAT, false], [4, 3, h.nEarly, gl.FLOAT, false], [5, 2, h.open, gl.UNSIGNED_BYTE, true]], h.index);
-    onReady?.(h);
+    onReady?.(all);
   }).catch((e) => console.error(e));
 
   return {
     draw: (w: number, h: number, t: number, v: FaceView) => {
       const show = v.show ?? 1, alpha = v.alpha ?? 1;
-      if (!skin || show <= 0 || alpha <= 0.004) return;
-      since ||= t;
+      if (!skin || show <= 0 || alpha <= 0.004 || !mask.ready()) return;
       const body = skin, m = Math.min(w, h), c = Math.cos(v.yaw), s = Math.sin(v.yaw), cp = Math.cos(v.pitch ?? 0), sp = Math.sin(v.pitch ?? 0);
-      const target = gl.getParameter(gl.FRAMEBUFFER_BINDING), front = v.front ?? 0, to = v.to ?? v.from, kl = Math.hypot(...v.rig.key);
-      gl.useProgram(p);
-      gl.uniformMatrix3fv(u("uR"), false, [c, sp * s, -cp * s, 0, cp, sp, s, -sp * c, cp * c]);
-      gl.uniform2f(u("uScale"), (v.size * 2 * m) / w, (v.size * 2 * m) / h);
-      gl.uniform2f(u("uOff"), ...v.offset);
-      gl.uniform1f(u("uM"), v.age ?? 1);
-      gl.uniform1f(u("uBlink"), v.blink ?? 0);
-      gl.uniform1f(u("uDrift"), v.drift ?? 0);
-      gl.uniform1f(u("uT"), t);
-      gl.uniform1i(u("uA"), v.from);
-      gl.uniform1i(u("uB"), to);
-      gl.uniform1f(u("uFront"), front);
-      gl.uniform1f(u("uShow"), show);
-      gl.uniform1f(u("uAlpha"), alpha);
-      gl.uniform1f(u("uGaps"), v.gaps ?? 0);
-      gl.uniform2f(u("uRes"), m, m);
-      gl.uniform2f(u("uGaze"), ...(v.gaze ?? [0, 0]));
-      gl.uniform2f(u("uFade"), ...(v.fade ?? [-1.7, -1.05]));
-      gl.uniform3f(u("uKey"), v.rig.key[0] / kl, v.rig.key[1] / kl, v.rig.key[2] / kl);
-      gl.uniform3f(u("uKeyCol"), ...v.rig.keyCol);
-      gl.uniform3f(u("uRim"), ...v.rig.rim);
-      gl.uniform3f(u("uFill"), ...v.rig.fill);
-      gl.uniform3f(u("uAccent"), ...v.rig.accent);
-      gl.uniform3f(u("uEdge"), ...(v.edge ?? [1.6, 0.75, 0.2]));
-      const parts = () => {
+      const target = gl.getParameter(gl.FRAMEBUFFER_BINDING), kl = Math.hypot(...v.rig.key);
+      // Until a material has been compiled, the other one stands in for it.
+      const has = (x: Material) => !!paints.get(x)?.ready();
+      let from = v.from, to = v.to ?? v.from, front = Math.min(1, Math.max(0, v.front ?? 0));
+      if (front > 0 && !has(to)) [to, front] = [from, 0];
+      if (front < 1 && !has(from)) [from, front] = [to, 1];
+      const on = front <= 0 ? [from] : front >= 1 ? [to] : [from, to];
+      if (!on.every(has)) return;
+      const dress = ({ p, u }: typeof mask) => {
+        gl.useProgram(p);
+        gl.uniformMatrix3fv(u("uR"), false, [c, sp * s, -cp * s, 0, cp, sp, s, -sp * c, cp * c]);
+        gl.uniform2f(u("uScale"), (v.size * 2 * m) / w, (v.size * 2 * m) / h);
+        gl.uniform2f(u("uOff"), ...v.offset);
+        gl.uniform1f(u("uM"), v.age ?? 1);
+        gl.uniform1f(u("uBlink"), v.blink ?? 0);
+        gl.uniform1f(u("uDrift"), v.drift ?? 0);
+        gl.uniform1f(u("uT"), t);
+        gl.uniform1i(u("uA"), from);
+        gl.uniform1i(u("uB"), to);
+        gl.uniform1f(u("uFront"), front);
+        gl.uniform1f(u("uShow"), show);
+        gl.uniform1f(u("uAlpha"), alpha);
+        gl.uniform1f(u("uGaps"), v.gaps ?? 0);
+        gl.uniform2f(u("uRes"), m, m);
+        gl.uniform2f(u("uGaze"), ...(v.gaze ?? [0, 0]));
+        gl.uniform2f(u("uFade"), ...(v.fade ?? [-1.7, -1.05]));
+        gl.uniform3f(u("uKey"), v.rig.key[0] / kl, v.rig.key[1] / kl, v.rig.key[2] / kl);
+        gl.uniform3f(u("uKeyCol"), ...v.rig.keyCol);
+        gl.uniform3f(u("uRim"), ...v.rig.rim);
+        gl.uniform3f(u("uFill"), ...v.rig.fill);
+        gl.uniform3f(u("uAccent"), ...v.rig.accent);
+        gl.uniform3f(u("uEdge"), ...(v.edge ?? [1.6, 0.75, 0.2]));
+        gl.uniform1i(u("uShade"), 2);
+        gl.uniform1i(u("uShadow"), 0);
+      };
+      const parts = ({ u }: typeof mask, robot: boolean) => {
         for (const [i, part, count] of [[0, body, 1], [1, eye, 2], [2, disc, 2]] as const) {
-          if (i === 2 && v.from !== ROBOT && to !== ROBOT) continue;
+          if (i === 2 && !robot) continue;
           gl.uniform1i(u("uPart"), i);
           gl.bindVertexArray(part.vao);
           gl.drawElementsInstanced(gl.TRIANGLES, part.n, gl.UNSIGNED_INT, 0, count);
         }
       };
+      const robot = on.includes(ROBOT);
       gl.disable(gl.CULL_FACE);
       gl.depthFunc(gl.LEQUAL);
       gl.depthMask(true);
-      const solid = !(v.from === GLASS && (front <= 0 || to === GLASS)) && !(to === GLASS && front >= 1), glass = (v.from === GLASS && front < 1) || (to === GLASS && front > 0);
       gl.activeTexture(gl.TEXTURE2);
-      gl.uniform1i(u("uShade"), 2);
-      if (solid) {
+      dress(mask);
+      if (on.some((x) => x !== GLASS)) {
         // What the key light can see.
+        resize(Math.round(1536 * quality().shade));
         gl.bindTexture(gl.TEXTURE_2D, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-        gl.viewport(0, 0, SHADE, SHADE);
+        gl.viewport(0, 0, shade, shade);
         gl.enable(gl.DEPTH_TEST);
         gl.disable(gl.BLEND);
         gl.clear(gl.DEPTH_BUFFER_BIT);
-        gl.uniform1i(u("uShadow"), 1);
-        gl.uniform1i(u("uGlassPass"), 0);
-        parts();
+        gl.uniform1i(mask.u("uShadow"), 1);
+        gl.uniform1i(mask.u("uGlassPass"), 0);
+        parts(mask, robot);
+        gl.uniform1i(mask.u("uShadow"), 0);
         gl.bindFramebuffer(gl.FRAMEBUFFER, target);
       }
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.viewport(0, 0, w, h);
       gl.enable(gl.DEPTH_TEST);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      for (const pass of [0, 1]) {
-        if (!(pass ? glass : solid)) continue;
-        gl.uniform1i(u("uGlassPass"), pass);
+      for (const glass of [false, true]) {
+        const wear = on.filter((x) => (x === GLASS) === glass);
+        if (!wear.length) continue;
         gl.clear(gl.DEPTH_BUFFER_BIT);
         // First only how near everything is, then the nearest alone is lit.
-        gl.uniform1i(u("uShadow"), 0);
+        gl.useProgram(mask.p);
+        gl.uniform1i(mask.u("uGlassPass"), glass ? 1 : 0);
         gl.colorMask(false, false, false, false);
         gl.disable(gl.BLEND);
-        parts();
+        parts(mask, robot);
         gl.colorMask(true, true, true, true);
         gl.enable(gl.BLEND);
-        parts();
+        for (const x of wear) {
+          const look = paints.get(x)!;
+          dress(look);
+          gl.uniform1i(look.u("uSecond"), front >= 1 || (front > 0 && x === to) ? 1 : 0);
+          parts(look, x === ROBOT);
+        }
       }
       gl.activeTexture(gl.TEXTURE0);
       gl.depthFunc(gl.LESS);

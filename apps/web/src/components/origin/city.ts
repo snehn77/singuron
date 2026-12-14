@@ -1,6 +1,6 @@
 import { LONG, traffic, vehicle } from "./cars";
 import { BOX_FRAG, BOX_VERT, CAR_FRAG, CAR_VERT, GROUND_FRAG, GROUND_VERT, LAMP_FRAG, LAMP_VERT, TRAIL_FRAG, TRAIL_VERT, VOID_FRAG, VOID_VERT } from "./cityShaders";
-import { program } from "./gl";
+import { program, quality } from "./gl";
 import { buildings, chamfered, signs } from "./towers";
 
 /* Meridian City, 2147. One avenue seen from the air lanes. `drift` is how far its
@@ -9,6 +9,15 @@ import { buildings, chamfered, signs } from "./towers";
 
 type M4 = number[];
 const mul = (a: M4, b: M4) => Array.from({ length: 16 }, (_, i) => [0, 1, 2, 3].reduce((s, k) => s + a[k * 4 + (i % 4)] * b[(i >> 2) * 4 + k], 0));
+
+/** Those nearest the viewer go first, so what they hide is never worked out. */
+const nearestFirst = (d: Float32Array) => {
+  const each = Array.from({ length: d.length / 8 }, (_, i) => d.subarray(i * 8, i * 8 + 8)), far = (a: Float32Array) => Math.abs(a[0]) * 0.6 - a[2];
+  each.sort((a, b) => far(a) - far(b));
+  const out = new Float32Array(d.length);
+  each.forEach((a, i) => out.set(a, i * 8));
+  return out;
+};
 
 export type CityView = { rise: number; day: number; drift: number; eye: [number, number, number]; yaw: number; pitch: number; alpha: number };
 
@@ -39,13 +48,14 @@ export function city(gl: WebGL2RenderingContext) {
     gone.push(() => gl.deleteVertexArray(v));
     return v;
   };
-  const block = chamfered(), towers = buildings(small), cars = traffic(small), fleet = new Float32Array(cars.length * 8);
+  const block = chamfered(), towers = nearestFirst(buildings(small)), cars = traffic(small), fleet = new Float32Array(cars.length * 8);
+  const ready = () => Object.values(P).every((x) => x.ready());
   const blockB = buffer(block), towerB = buffer(towers), carB = buffer(fleet, gl.DYNAMIC_DRAW);
   const boxes = array([[blockB, 8, [[0, 3], [1, 3], [4, 2]], 0], [towerB, 8, [[2, 4], [3, 4]], 1]]);
   const lamps = array([[carB, 8, [[2, 4], [3, 4]], 1]]);
-  // Each kind twice: finely made for those close by, and plainly for the rest.
-  const groups = [0, 1, 2, 3, 4, 5].map((i) => {
-    const mesh = i < 3 ? vehicle(i, small ? 14 : 24, small ? 1.5 : 3) : vehicle(i - 3, 8, 1);
+  // Each kind three times: finely made for those close by, then plainer, then plainest.
+  const groups = Array.from({ length: 9 }, (_, i) => {
+    const mesh = i < 3 ? vehicle(i, small ? 14 : 22, small ? 1.5 : 2.5) : i < 6 ? vehicle(i - 3, 9, 1) : vehicle(i - 6, 6, 0.6, true);
     return { vao: array([[buffer(mesh), 7, [[0, 4], [1, 3]], 0], [carB, 8, [[2, 4], [3, 4]], 1]]), verts: mesh.length / 7, from: 0, n: 0 };
   });
   const none = array([]), letters = signs(gl);
@@ -54,27 +64,31 @@ export function city(gl: WebGL2RenderingContext) {
   gone.push(() => gl.deleteTexture(letters), () => gl.deleteFramebuffer(echo.fb), () => gl.deleteTexture(echo.tex), () => gl.deleteRenderbuffer(echo.depth));
 
   const sun = [0, 0.075, -1].map((v) => v / Math.hypot(0.075, 1)) as [number, number, number];
-  let M: M4 = [], look: M4 = [], tan: [number, number] = [1, 1], before = -1;
+  let M: M4 = [], look: M4 = [], tan: [number, number] = [1, 1], before = -1, flying = 0;
 
   /** Moves the traffic on, and sorts it into near and far. */
   const drive = (t: number, v: CityView) => {
-    const dt = before < 0 ? 0 : Math.min(0.1, Math.max(0, t - before)), sorted: number[][][] = groups.map(() => []);
+    const dt = before < 0 ? 0 : Math.min(0.1, Math.max(0, t - before)), sorted: number[][][] = groups.map(() => []), fine = (small ? 30 : 48) * Math.sqrt(quality().points), reach = Math.hypot(tan[0], 0.3);
     before = t;
     const wrap = (q: number) => ((q % LONG) + LONG) % LONG;
     for (const c of cars) {
       c[2] += c[3] * dt * (1 + (c[5] - 0.65) * v.drift);
       const z = c[4] ? wrap(c[2]) - LONG / 2 : v.eye[2] + 24 - wrap(v.eye[2] + 24 - c[2]);
       const away = c[4] ? Math.hypot(z - v.eye[0], c[6] - v.eye[2]) : Math.abs(z - v.eye[2]);
-      sorted[c[7] + (away < (small ? 45 : 80) ? 0 : 3)].push([c[0], c[1], z, Math.sign(c[3]), c[4], c[5], c[6], c[7]]);
+      // Behind the viewer, or well off to one side: not worth drawing.
+      const x = c[4] ? z : c[0], ahead = v.eye[2] - (c[4] ? c[6] : z);
+      if (ahead < -8 || Math.abs(x - v.eye[0]) > ahead * reach + 16) continue;
+      sorted[c[7] + (away < fine ? 0 : away < fine * 2.6 ? 3 : 6)].push([c[0], c[1], z, Math.sign(c[3]), c[4], c[5], c[6], c[7]]);
     }
     let at = 0;
+    flying = sorted.reduce((s, l) => s + l.length, 0);
     sorted.forEach((list, i) => {
       groups[i].from = at;
       groups[i].n = list.length;
       for (const c of list) fleet.set(c, at++ * 8);
     });
     gl.bindBuffer(gl.ARRAY_BUFFER, carB);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, fleet);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, fleet, 0, flying * 8);
   };
   const resize = (w: number, h: number) => {
     if (echo.w === w && echo.h === h) return;
@@ -106,7 +120,7 @@ export function city(gl: WebGL2RenderingContext) {
       return [d[0] / -d[2] / tx, d[1] / -d[2] / ty];
     },
     sky: (t: number, v: CityView) => {
-      if (v.alpha <= 0) return;
+      if (v.alpha <= 0 || !P.sky.ready()) return;
       gl.useProgram(P.sky.p);
       gl.bindVertexArray(none);
       gl.disable(gl.DEPTH_TEST);
@@ -122,6 +136,7 @@ export function city(gl: WebGL2RenderingContext) {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     },
     draw: (w: number, h: number, t: number, v: CityView) => {
+      if (!ready()) return;
       drive(t, v);
       const target = gl.getParameter(gl.FRAMEBUFFER_BINDING);
       const use = (p: (typeof P)["box"], vao: WebGLVertexArrayObject | null, under = false) => {
@@ -147,7 +162,7 @@ export function city(gl: WebGL2RenderingContext) {
         gl.drawArraysInstanced(gl.TRIANGLES, 0, block.length / 8, towers.length / 8);
         groups.forEach((g, i) => {
           if (!g.n) return;
-          const shape = under ? groups[(i % 3) + 3] : g;
+          const shape = under ? groups[(i % 3) + (i < 3 ? 3 : 6)] : g;
           use(P.car, shape.vao, under);
           gl.bindBuffer(gl.ARRAY_BUFFER, carB);
           for (const k of [0, 1]) gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, 32, g.from * 32 + k * 16);
@@ -160,16 +175,17 @@ export function city(gl: WebGL2RenderingContext) {
         gl.depthMask(false);
         if (!under) {
           use(P.trail, lamps);
-          gl.drawArraysInstanced(gl.TRIANGLES, 0, 18, cars.length);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, 18, flying);
         }
         use(P.lamp, lamps, under);
         gl.uniform1f(P.lamp.u("uPx"), px);
-        gl.drawArraysInstanced(gl.POINTS, 0, 2, cars.length);
+        gl.drawArraysInstanced(gl.POINTS, 0, 2, flying);
         gl.depthMask(true);
       };
       gl.activeTexture(gl.TEXTURE0);
       gl.depthMask(true);
-      resize(Math.max(1, w >> 1), Math.max(1, h >> 1));
+      const less = quality().samples < 4 ? 3 : 2;
+      resize(Math.max(1, Math.round(w / less)), Math.max(1, Math.round(h / less)));
       const mirrored = Math.min(1, Math.max(0, (v.rise - 0.6) / 0.4));
       if (mirrored > 0) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, echo.fb);
@@ -194,7 +210,6 @@ export function city(gl: WebGL2RenderingContext) {
     },
     dispose: () => {
       gone.forEach((f) => f());
-      Object.values(P).forEach((x) => gl.deleteProgram(x.p));
     },
   };
 }
